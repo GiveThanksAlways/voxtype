@@ -9,7 +9,9 @@ chunk-WER = WER against the unchunked transcript (errors caused by chunking only
 | stock | stock v1.3.2: 1.5 s search, disjoint, smoothing | 5.86 | 2.10 | 15/20 | 120 | 223 |
 | merged-ov0 | merged: 6 s search, disjoint, smoothing | 5.12 | 1.06 | 13/20 | 67 | 234 |
 | merged-ov1 | merged: 6 s search, 1 s overlap + fuzzy stitch | 6.39 | 2.38 | 12/20 | 139 | 251 |
-| merged-ov2 | merged: 6 s search, 2 s overlap + fuzzy stitch (live) | 5.59 | 1.69 | 14/20 | 104 | 236 |
+| merged-ov2 | merged: 6 s search, 2 s overlap + fuzzy stitch | 5.59 | 1.69 | 14/20 | 104 | 236 |
+| nochunk-v110 | v1.1.0 whole clip (reference for the live build) | 5.28 | 0.00 | 0/20 | 0 | — |
+| live-v110 | LIVE build: v1.1.0 + patch 07, 6 s search, 2 s overlap + fuzzy stitch | 6.44 | 2.62 | 15/20 | 192 | 224 |
 
 ## WER % by source clip (mean over the 5 offsets)
 
@@ -20,6 +22,8 @@ chunk-WER = WER against the unchunked transcript (errors caused by chunking only
 | merged-ov0 | 4.5 | 6.1 | 5.3 | 4.6 |
 | merged-ov1 | 4.8 | 9.0 | 4.6 | 7.2 |
 | merged-ov2 | 5.1 | 6.4 | 4.5 | 6.4 |
+| nochunk-v110 | 4.5 | 6.2 | 4.4 | 6.0 |
+| live-v110 | 4.5 | 6.4 | 4.6 | 10.4 |
 
 ## Every difference from the unchunked transcript
 
@@ -88,3 +92,21 @@ chunk-WER = WER against the unchunked transcript (errors caused by chunking only
 - **l165_p10** (cuts at 26.4, 52.0, 77.7, 101.1, 126.4, 146.6, 172.3 s): …only because i [wished → wish]; …it just as [ruggedo → virgato]; …into the tight [loincloth → loin cloth]; …voice said and [a → the]
 - **l165_p15** (cuts at 26.4, 47.7, 67.8, 88.7, 112.7, 134.7, 157.9 s): …only because i [wished → wish]; …all in fact [there is → there's]; …inquired shaggy in [the metal forest where is that → ∅]; …it just as [ruggedo → brigado]; …the throne wearing [ruggedo's → rigado's]; …the scepter which [ruggedo → rigado]; …into the tight [loincloth → loin cloth]; …voice said and [the → a]; …time buzzer sounded [one minute a voice said and the time buzzer sounded → ∅]
 - **l165_p20** (cuts at 22.8, 48.2, 72.6, 93.7, 117.7, 139.7, 162.9 s): …only because i [wish → wished]; …door the king [has → is]; …all in fact [there is → there's]; …inquired shaggy in [the metal forest where is that → ∅]; …it just as [ruggedo → brigado]; …the throne wearing [ruggedo's → rigado's]; …the scepter which [ruggedo → rigado]; …into the tight [loincloth → loin cloth]
+
+### live-v110
+
+- **l60_p00** (cuts at ? s): …jingo poem mr [burkett → birkett]
+- **l60_p05** (cuts at ? s): …whether sir frederick [layton's → leighton's]; …up guards and [adam → atom]; …and mason's exquisite [idylls → idles]
+- **l60_p10** (cuts at ? s): …jingo poem mr [birkett → burkett]; …a cheerful slap [on → in]
+- **l60_p15** (cuts at ? s): …jingo poem mr [birkett → burkett]; …a cheerful slap [on → in]
+- **l60_p20** (cuts at ? s): …and mason's exquisite [idles → idylls]; …jingo poem mr [birkett → burkett]
+- **l90_p00** (cuts at ? s): …a because you [are → were]
+- **l90_p05** (cuts at ? s): …what we usually [call → called]
+- **l90_p10** (cuts at ? s): …with equal lucidity [writing → painting]; …what we usually [call → called]
+- **l90_p15** (cuts at ? s): …to mathematics and [finish → finnish]
+- **l90_p20** (cuts at ? s): …are how delicate [in → an]; …to mathematics and [finish → finnish]; …india on the [mantle → mantel]
+- **l165_p00** (cuts at ? s): …only because i [wish → wished]; …king has fled [the → in]; …the new king [i → 'i]; …work too hard [∅ → ']; …hard said shaggy [he → 'he]; …all in fact [there is → there's]; …them all busy [not → ' 'not]; …busy not exactly [∅ → ']; …exactly returned calico [where → 'where]; …my brother now [∅ → ']; …it just as [ruggedo → burgado]; …the throne wearing [ruggedo's → rigado's]; …the scepter which [ruggedo → rigado]; …into the tight [loincloth → loin cloth]
+- **l165_p05** (cuts at ? s): …as if they [had been threads the little girl → ∅]; …the new king [i → 'i]; …work too hard [∅ → ']; …hard said shaggy [he → 'he]; …all in fact [there is → there's]; …them all busy [not → ' 'not]; …busy not exactly [∅ → ']; …exactly returned calico [where → 'where]; …my brother now [where is my brother now where is my brother now → ']; …it just as [rigado → burgado]; …into the tight [loincloth → loin cloth]
+- **l165_p10** (cuts at ? s): …them all busy [not exactly returned calico where is my brother now where is my brother now where is my brother now where is my brother now where is my brother now where is my brother now where is my brother now inquired shaggy in the metal forest where is that where is that the metal forest is in the great domed cavern the largest in all our dominions replied calico → it uses proper punctuation and naturalization it uses proper punctuation and naturalization it uses proper punctuation and naturalization it uses proper punctuation and naturalization it uses proper punctuation and naturalization it uses proper punctuation and naturalization it uses proper punctuation and naturalization it uses proper punctuation and naturalization it uses proper punctuation and naturalization it uses proper punctuation and naturalization it uses proper punctuation and naturalization it uses proper punctuation and naturalization]; …voice said and [a → the]; …time buzzer sounded [thank you → ∅]
+- **l165_p15** (cuts at ? s): …only because i [wished → wish]; …all in fact [there is → there's]; …inquired shaggy in [the metal forest where is that → ∅]; …it just as [ruggedo → burgado]; …the throne wearing [ruggedo's → rigado's]; …the scepter which [ruggedo → rigado]; …into the tight [loincloth → loin cloth]; …time buzzer sounded [one minute a voice said and the time buzzer sounded → ∅]
+- **l165_p20** (cuts at ? s): …proper punctuation and [capitalization → naturalness]; …door the king [has → is]; …king i hope [he doesn't work too hard said shaggy he → 'he]; …all in fact [there is → there's]; …them all busy [not → ' 'not]; …busy not exactly [∅ → ']; …exactly returned calico [where → 'where]; …my brother now [∅ → ']; …now inquired shaggy [in the metal forest where is that → 'in]; …it just as [ruggedo → burgado]; …the throne wearing [ruggedo's → rigado's]; …the scepter which [ruggedo → rigado]; …into the tight [loincloth → loin cloth]; …voice said and [a → the]

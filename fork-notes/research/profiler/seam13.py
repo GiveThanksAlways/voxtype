@@ -30,6 +30,7 @@ MANIFEST = ROOT / "corpus/manifest_seam.json"
 OUT = ROOT / "results/seam13"
 STOCK = ROOT / "build/b13-stock/vt-bench13"
 MERGED = ROOT / "build/b13-merged/vt-bench13"
+V110 = ROOT / "build/seam/vt-bench"  # the build running live: v1.1.0 + patches/07
 
 
 def toml(overlap):
@@ -44,8 +45,12 @@ VARIANTS = {
     "stock":      (STOCK, 0.0, True, "stock v1.3.2: 1.5 s search, disjoint, smoothing"),
     "merged-ov0": (MERGED, 0.0, True, "merged: 6 s search, disjoint, smoothing"),
     "merged-ov1": (MERGED, 1.0, True, "merged: 6 s search, 1 s overlap + fuzzy stitch"),
-    "merged-ov2": (MERGED, 2.0, True, "merged: 6 s search, 2 s overlap + fuzzy stitch (live)"),
+    "merged-ov2": (MERGED, 2.0, True, "merged: 6 s search, 2 s overlap + fuzzy stitch"),
+    "nochunk-v110": (V110, 0.0, False, "v1.1.0 whole clip (reference for the live build)"),
+    "live-v110":  (V110, 2.0, True, "LIVE build: v1.1.0 + patch 07, 6 s search, 2 s overlap + fuzzy stitch"),
 }
+# chunk-WER reference per variant (default: v1.3.2 unchunked)
+BASE = {"nochunk-v110": "nochunk-v110", "live-v110": "nochunk-v110"}
 
 
 def normalize(s):
@@ -86,7 +91,7 @@ def diffs(a, b):
 
 def report():
     refs = {c["name"]: c["reference"] for c in json.loads(MANIFEST.read_text())}
-    base = load("nochunk")
+    bases = {n: load(n) for n in ("nochunk", "nochunk-v110")}
     lines = ["# Eager seam benchmark, voxtype v1.3.2 (stock vs merged)", "",
              "20 clips: m28/l60/l90/l165 x 0/5/10/15/20 s leading silence; 28 s chunks; q8_0 + FA + prompt.",
              "chunk-WER = WER against the unchunked transcript (errors caused by chunking only).", "",
@@ -99,6 +104,9 @@ def report():
         if not runs:
             continue
         wer = statistics.mean(jiwer.wer(normalize(refs[c]), normalize(r["text"])) for c, r in runs.items())
+        base = bases[BASE.get(name, "nochunk")]
+        if base is None:
+            continue
         cw, bad, wrong = [], 0, 0
         for c, r in runs.items():
             m = jiwer.process_words(normalize(base[c]["text"]), normalize(r["text"]))
@@ -110,13 +118,13 @@ def report():
         tails = [r["tail_ms"] for r in runs.values() if r["tail_ms"]]
         lines.append(f"| {name} | {note} | {wer*100:.2f} | {statistics.mean(cw)*100:.2f} | {bad}/{len(runs)} | {wrong} | "
                      + (f"{statistics.median(tails):.0f}" if tails else "—") + " |")
-        if name != "nochunk":
+        if not name.startswith("nochunk"):
             detail.append(f"\n### {name}\n")
             for c, r in runs.items():
                 d = diffs(base[c]["text"], r["text"])
                 if d:
-                    cuts = ", ".join(f"{e:.1f}" for _, e in r["chunks"])
-                    detail.append(f"- **{c}** (cuts at {cuts} s): " + "; ".join(d))
+                    cuts = ", ".join(f"{e:.1f}" for _, e in r.get("chunks", []))
+                    detail.append(f"- **{c}** (cuts at {cuts or "?"} s): " + "; ".join(d))
     lines += ["", "## WER % by source clip (mean over the 5 offsets)", "",
               "| variant | m28 | l60 | l90 | l165 |", "|---|---|---|---|---|"]
     for name, d in per_base.items():

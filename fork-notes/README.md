@@ -45,6 +45,7 @@ only errors caused by chunking are counted. Full per-seam diffs: `research/resul
 | **merged, 6 s search, overlap 0** | **5.12** | **1.06** | **67** | 234 ms |
 | merged, 6 s search, overlap 1 s + fuzzy stitch | 6.39 | 2.38 | 139 | 251 ms |
 | merged, 6 s search, overlap 2 s + fuzzy stitch | 5.59 | 1.69 | 104 | 236 ms |
+| v1.1.0 + patch 07 (the old live build: 6 s search, 2 s overlap + fuzzy stitch) | 6.44 | 2.62* | 192* | 224 ms |
 
 - **The 6 s pause search is a clear win:** chunking errors about halved vs stock (120 → 67 words).
   Stock's 1.5 s window cut mid-word ("roast" → "rose priced and", "decorative" → "dexter's the
@@ -54,6 +55,10 @@ only errors caused by chunking are counted. Full per-seam diffs: `research/resul
   now", "the metal forest? where is that, the metal forest?"), exactly the risk upstream noted. Once
   cuts land in pauses, there's little cut-off junk left for the stitch to clean up. So overlap is
   off by default and the stitch stays as an opt-in.
+- *The old v1.1.0 build is scored against its own unchunked run. Its Whisper wrapper also looped
+  on one clip (the prompt repeated 12 times), which v1.3.2 didn't do. Without that clip: v1.1.0
+  build 5.71% WER, stock v1.3.2 5.91%, merged overlap 0 5.20%. Upgrading to the merged branch
+  with overlap 0 is better on both counts.
 - Key-up latency is the same within noise (~225-250 ms).
 - Caveats: one run per variant, read-aloud audiobook speech (natural pauses, lots of repeated
   dialogue). Fast, pause-free dictation may favour overlap more; re-test with real recordings.
