@@ -2310,20 +2310,16 @@ impl Daemon {
         transcriber: &Arc<dyn Transcriber>,
     ) -> usize {
         let eager_config = EagerConfig::from_whisper_config(&self.config.whisper);
-        let complete_chunks = eager::count_complete_chunks(accumulated_audio.len(), &eager_config);
+        let ranges = eager::chunk_ranges(accumulated_audio, &eager_config);
 
         let mut spawned = 0;
-        while *chunks_sent < complete_chunks {
-            if let Some(chunk_audio) =
-                eager::extract_chunk(accumulated_audio, *chunks_sent, &eager_config)
-            {
-                self.spawn_chunk_transcription(*chunks_sent, chunk_audio, transcriber.clone());
-                *chunks_sent += 1;
-                *tasks_in_flight += 1;
-                spawned += 1;
-            } else {
-                break;
-            }
+        while *chunks_sent < ranges.len() {
+            let (start, end) = ranges[*chunks_sent];
+            let chunk_audio = accumulated_audio[start..end].to_vec();
+            self.spawn_chunk_transcription(*chunks_sent, chunk_audio, transcriber.clone());
+            *chunks_sent += 1;
+            *tasks_in_flight += 1;
+            spawned += 1;
         }
 
         spawned
@@ -2437,7 +2433,7 @@ impl Daemon {
             .max()
             .map(|i| i + 1)
             .unwrap_or(0);
-        let tail_start = chunks_sent * eager_config.stride_samples();
+        let tail_start = eager::tail_start(&accumulated_audio, chunks_sent, &eager_config);
 
         if tail_start < accumulated_audio.len() {
             let tail_audio = accumulated_audio[tail_start..].to_vec();
