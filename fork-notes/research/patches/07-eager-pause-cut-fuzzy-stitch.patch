@@ -1,0 +1,326 @@
+diff --git i/src/daemon.rs w/src/daemon.rs
+index f40ed70..1342b4b 100644
+--- i/src/daemon.rs
++++ w/src/daemon.rs
+@@ -2310,20 +2310,16 @@ impl Daemon {
+         transcriber: &Arc<dyn Transcriber>,
+     ) -> usize {
+         let eager_config = EagerConfig::from_whisper_config(&self.config.whisper);
+-        let complete_chunks = eager::count_complete_chunks(accumulated_audio.len(), &eager_config);
++        let ranges = eager::chunk_ranges(accumulated_audio, &eager_config);
+ 
+         let mut spawned = 0;
+-        while *chunks_sent < complete_chunks {
+-            if let Some(chunk_audio) =
+-                eager::extract_chunk(accumulated_audio, *chunks_sent, &eager_config)
+-            {
+-                self.spawn_chunk_transcription(*chunks_sent, chunk_audio, transcriber.clone());
+-                *chunks_sent += 1;
+-                *tasks_in_flight += 1;
+-                spawned += 1;
+-            } else {
+-                break;
+-            }
++        while *chunks_sent < ranges.len() {
++            let (start, end) = ranges[*chunks_sent];
++            let chunk_audio = accumulated_audio[start..end].to_vec();
++            self.spawn_chunk_transcription(*chunks_sent, chunk_audio, transcriber.clone());
++            *chunks_sent += 1;
++            *tasks_in_flight += 1;
++            spawned += 1;
+         }
+ 
+         spawned
+@@ -2437,7 +2433,7 @@ impl Daemon {
+             .max()
+             .map(|i| i + 1)
+             .unwrap_or(0);
+-        let tail_start = chunks_sent * eager_config.stride_samples();
++        let tail_start = eager::tail_start(&accumulated_audio, chunks_sent, &eager_config);
+ 
+         if tail_start < accumulated_audio.len() {
+             let tail_audio = accumulated_audio[tail_start..].to_vec();
+diff --git i/src/eager.rs w/src/eager.rs
+index cdfb00b..d733733 100644
+--- i/src/eager.rs
++++ w/src/eager.rs
+@@ -48,6 +48,65 @@ impl EagerConfig {
+     }
+ }
+ 
++/// How far back from `chunk_secs` a chunk may end early to land on a pause.
++pub const CUT_SEARCH_SECS: f32 = 6.0;
++/// Window and hop for finding the quietest spot (100 ms / 10 ms at 16 kHz).
++const CUT_WINDOW_SAMPLES: usize = 1600;
++const CUT_HOP_SAMPLES: usize = 160;
++
++/// Sample ranges `(start, end)` of every chunk that can be sent now.
++///
++/// Each chunk ends at the quietest 100 ms between `chunk_secs - CUT_SEARCH_SECS`
++/// and `chunk_secs`, so a cut rarely lands mid-word. The next chunk starts
++/// `overlap_secs` before that cut. A chunk's range depends only on audio up to its
++/// latest possible end, so ranges already sent never move as more audio arrives.
++pub fn chunk_ranges(audio: &[f32], config: &EagerConfig) -> Vec<(usize, usize)> {
++    let max_len = config.chunk_samples();
++    let search = (CUT_SEARCH_SECS * config.sample_rate as f32) as usize;
++    let min_len = max_len.saturating_sub(search).max(config.overlap_samples() + 1);
++    let mut ranges = Vec::new();
++    let mut start = 0;
++    while max_len > config.overlap_samples() && start + max_len <= audio.len() {
++        let end = quietest_cut(audio, start + min_len, start + max_len);
++        ranges.push((start, end));
++        start = end - config.overlap_samples();
++    }
++    ranges
++}
++
++/// Where the next transcription should start after `chunks_sent` chunks.
++pub fn tail_start(audio: &[f32], chunks_sent: usize, config: &EagerConfig) -> usize {
++    match chunks_sent.checked_sub(1) {
++        Some(last) => chunk_ranges(audio, config)
++            .get(last)
++            .map_or(audio.len(), |&(_, end)| end - config.overlap_samples()),
++        None => 0,
++    }
++}
++
++/// Middle of the lowest-energy window in `audio[lo..hi]`; later wins on ties.
++fn quietest_cut(audio: &[f32], lo: usize, hi: usize) -> usize {
++    if hi < lo + CUT_WINDOW_SAMPLES {
++        return hi;
++    }
++    let mut energy: f32 = audio[lo..lo + CUT_WINDOW_SAMPLES].iter().map(|x| x * x).sum();
++    let mut best = (energy, lo + CUT_WINDOW_SAMPLES / 2);
++    let mut s = lo;
++    while s + CUT_HOP_SAMPLES + CUT_WINDOW_SAMPLES <= hi {
++        let out: f32 = audio[s..s + CUT_HOP_SAMPLES].iter().map(|x| x * x).sum();
++        let inn: f32 = audio[s + CUT_WINDOW_SAMPLES..s + CUT_WINDOW_SAMPLES + CUT_HOP_SAMPLES]
++            .iter()
++            .map(|x| x * x)
++            .sum();
++        energy = (energy - out + inn).max(0.0);
++        s += CUT_HOP_SAMPLES;
++        if energy <= best.0 {
++            best = (energy, s + CUT_WINDOW_SAMPLES / 2);
++        }
++    }
++    best.1
++}
++
+ /// Extract a chunk from accumulated audio for transcription.
+ /// Returns None if there isn't enough audio for the requested chunk yet.
+ ///
+@@ -123,69 +182,70 @@ pub fn combine_chunk_results(mut results: Vec<ChunkResult>) -> String {
+     }
+ 
+     let mut combined = String::new();
+-
+-    for (i, result) in results.iter().enumerate() {
+-        if i == 0 {
+-            // First chunk: use full text
+-            combined = result.text.clone();
+-        } else {
+-            // Subsequent chunks: deduplicate at boundary
+-            let new_text = deduplicate_boundary(&combined, &result.text);
+-            if !new_text.is_empty() {
+-                if !combined.is_empty() && !combined.ends_with(' ') && !new_text.starts_with(' ') {
+-                    combined.push(' ');
+-                }
+-                combined.push_str(&new_text);
+-            }
+-        }
++    for result in &results {
++        combined = stitch(&combined, &result.text);
+     }
+ 
+     combined.trim().to_string()
+ }
+ 
+-/// Remove duplicate text at the boundary between previous and new transcription.
+-///
+-/// This uses a simple approach: look for the longest suffix of `previous` that
+-/// matches a prefix of `new_text`, and return `new_text` with that prefix removed.
+-///
+-/// # Arguments
+-/// * `previous` - Text transcribed so far (from earlier chunks)
+-/// * `new_text` - Text from the new chunk
+-///
+-/// # Returns
+-/// The portion of `new_text` that isn't a duplicate of `previous`
+-fn deduplicate_boundary(previous: &str, new_text: &str) -> String {
+-    let previous_words: Vec<&str> = previous.split_whitespace().collect();
+-    let new_words: Vec<&str> = new_text.split_whitespace().collect();
++/// How many words at each side of a seam are searched for the shared overlap.
++const STITCH_WINDOW: usize = 12;
++/// Words at the end of the earlier chunk that may be dropped as cut-off junk.
++const MAX_PREV_TRAILING: usize = 6;
+ 
+-    if previous_words.is_empty() || new_words.is_empty() {
+-        return new_text.to_string();
++fn norm_word(w: &str) -> String {
++    w.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
++}
++
++/// Equal ignoring case/punctuation, or the same word with a short suffix (cable/cables).
++fn same_word(a: &str, b: &str) -> bool {
++    if a.is_empty() || b.is_empty() {
++        return false;
++    }
++    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
++    short == long || (short.chars().count() >= 4 && long.starts_with(short) && long.len() - short.len() <= 2)
++}
++
++/// Join `new_text` onto `previous`, transcribing the shared overlap only once.
++///
++/// Finds the longest run of matching words between the last `STITCH_WINDOW` words of
++/// `previous` and the first `STITCH_WINDOW` of `new_text`. Words of `previous` after
++/// that run (the cut-off end of its chunk) and of `new_text` before it are dropped,
++/// and the run itself is taken from `new_text`, where it sits mid-chunk.
++fn stitch(previous: &str, new_text: &str) -> String {
++    let prev: Vec<&str> = previous.split_whitespace().collect();
++    let new: Vec<&str> = new_text.split_whitespace().collect();
++    let join = |p: &[&str], n: &[&str]| p.iter().chain(n).copied().collect::<Vec<_>>().join(" ");
++    if prev.is_empty() || new.is_empty() {
++        return join(&prev, &new);
+     }
+ 
+-    // Look for overlap: find the longest suffix of previous that matches
+-    // a prefix of new_text
+-    let max_overlap = previous_words.len().min(new_words.len());
++    let p0 = prev.len().saturating_sub(STITCH_WINDOW);
++    let pw: Vec<String> = prev[p0..].iter().map(|w| norm_word(w)).collect();
++    // The run may start only within the first STITCH_WINDOW new words, but may run past them.
++    let nw: Vec<String> = new.iter().map(|w| norm_word(w)).collect();
+ 
+-    let mut best_overlap = 0;
+-    for overlap_len in 1..=max_overlap {
+-        let prev_suffix = &previous_words[previous_words.len() - overlap_len..];
+-        let new_prefix = &new_words[..overlap_len];
+-
+-        // Case-insensitive comparison for robustness
+-        if prev_suffix
+-            .iter()
+-            .zip(new_prefix.iter())
+-            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+-        {
+-            best_overlap = overlap_len;
++    // (run length, start in pw, start in nw)
++    let mut best: Option<(usize, usize, usize)> = None;
++    for i in 0..pw.len() {
++        for j in 0..nw.len().min(STITCH_WINDOW) {
++            let mut k = 0;
++            while i + k < pw.len() && j + k < nw.len() && same_word(&pw[i + k], &nw[j + k]) {
++                k += 1;
++            }
++            let trailing = pw.len() - (i + k);
++            // A lone word only counts right at the seam; anything else is too likely chance.
++            let ok = k >= 2 || (k == 1 && trailing == 0 && j == 0);
++            if ok && trailing <= MAX_PREV_TRAILING && best.map_or(true, |(bk, _, _)| k > bk) {
++                best = Some((k, i, j));
++            }
+         }
+     }
+ 
+-    if best_overlap > 0 {
+-        // Remove the overlapping prefix from new_text
+-        new_words[best_overlap..].join(" ")
+-    } else {
+-        new_text.to_string()
++    match best {
++        Some((_, i, j)) => join(&prev[..p0 + i], &new[j..]),
++        None => join(&prev, &new),
+     }
+ }
+ 
+@@ -288,39 +348,73 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn test_deduplicate_boundary_no_overlap() {
+-        let result = deduplicate_boundary("hello world", "foo bar");
+-        assert_eq!(result, "foo bar");
++    fn test_stitch_no_overlap() {
++        assert_eq!(stitch("hello world", "foo bar"), "hello world foo bar");
+     }
+ 
+     #[test]
+-    fn test_deduplicate_boundary_single_word_overlap() {
+-        let result = deduplicate_boundary("hello world", "world foo bar");
+-        assert_eq!(result, "foo bar");
++    fn test_stitch_single_word_at_seam() {
++        assert_eq!(stitch("hello world", "world foo bar"), "hello world foo bar");
+     }
+ 
+     #[test]
+-    fn test_deduplicate_boundary_multi_word_overlap() {
+-        let result = deduplicate_boundary("hello world foo", "world foo bar baz");
+-        assert_eq!(result, "bar baz");
++    fn test_stitch_ignores_case_and_punctuation() {
++        assert_eq!(
++            stitch("I don't want to test too much, but...", "I don't want to test too much, but whatever"),
++            "I don't want to test too much, but whatever"
++        );
+     }
+ 
+     #[test]
+-    fn test_deduplicate_boundary_case_insensitive() {
+-        let result = deduplicate_boundary("Hello World", "world foo");
+-        assert_eq!(result, "foo");
++    fn test_stitch_going_to_vs_gonna() {
++        assert_eq!(
++            stitch("Yeah, I'm going to kind of", "I'm gonna kind of pause and keep talking."),
++            "Yeah, I'm going to kind of pause and keep talking."
++        );
+     }
+ 
+     #[test]
+-    fn test_deduplicate_boundary_empty_previous() {
+-        let result = deduplicate_boundary("", "hello world");
+-        assert_eq!(result, "hello world");
++    fn test_stitch_drops_cut_off_word() {
++        // Real seam: the earlier chunk's last word was cut ("cable" for "cables").
++        assert_eq!(
++            stitch("If it all works, I might even clean up the cable.", "I might even clean up the cables. Probably not though."),
++            "If it all works, I might even clean up the cables. Probably not though."
++        );
+     }
+ 
+     #[test]
+-    fn test_deduplicate_boundary_empty_new() {
+-        let result = deduplicate_boundary("hello world", "");
+-        assert_eq!(result, "");
++    fn test_stitch_drops_junk_on_both_sides() {
++        // Real seam: both chunks invented words around the cut.
++        assert_eq!(
++            stitch(
++                "a fixed address so I could stop guessing where through the day I was.",
++                "I also added a voice to the address so I could stop guessing where things were."
++            ),
++            "a fixed address so I could stop guessing where things were."
++        );
++    }
++
++    #[test]
++    fn test_stitch_empty_sides() {
++        assert_eq!(stitch("", "hello world"), "hello world");
++        assert_eq!(stitch("hello world", ""), "hello world");
++    }
++
++    #[test]
++    fn test_chunk_ranges_cut_at_pause() {
++        let config = EagerConfig { chunk_secs: 28.0, overlap_secs: 2.0, sample_rate: 16000 };
++        // 60 s of "speech" with a silent gap at 24.0-24.3 s
++        let mut audio = vec![0.5f32; 60 * 16000];
++        audio[24 * 16000..(24 * 16000 + 4800)].iter_mut().for_each(|x| *x = 0.0);
++        let ranges = chunk_ranges(&audio, &config);
++        let (s0, e0) = ranges[0];
++        assert_eq!(s0, 0);
++        assert!((24 * 16000..24 * 16000 + 4800).contains(&e0), "cut at {e0}");
++        assert_eq!(ranges[1].0, e0 - 32000);
++        // No pause in the second window: cut at the latest point (28 s after start).
++        assert!(ranges[1].1 <= ranges[1].0 + 28 * 16000);
++        assert_eq!(tail_start(&audio, 2, &config), ranges[1].1 - 32000);
++        assert_eq!(tail_start(&audio, 0, &config), 0);
+     }
+ 
+     #[test]

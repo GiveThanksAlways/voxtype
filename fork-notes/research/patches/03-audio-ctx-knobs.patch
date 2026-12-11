@@ -1,0 +1,24 @@
+diff --git i/src/transcribe/whisper.rs w/src/transcribe/whisper.rs
+index 79f2ec7..763e6d0 100644
+--- i/src/transcribe/whisper.rs
++++ w/src/transcribe/whisper.rs
+@@ -405,11 +405,15 @@ fn resolve_model_path(model: &str) -> Result<PathBuf, TranscribeError> {
+ /// - Minimum threshold of 384 (~7.7s context) to avoid instability with very short clips
+ /// - Alignment to multiple of 8 for GPU backend compatibility (Metal, Vulkan)
+ fn calculate_audio_ctx(duration_secs: f32) -> Option<i32> {
+-    const MIN_AUDIO_CTX: i32 = 384; // ~7.7s minimum context
++    // Experiment knobs (whisper-latency): VT_CTX_MIN / VT_CTX_PAD / VT_CTX_MAXDUR.
++    let env = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
++    let min_audio_ctx = env("VT_CTX_MIN", 384.0) as i32; // ~7.7s minimum context
++    let pad = env("VT_CTX_PAD", 128.0) as i32;
++    let max_dur = env("VT_CTX_MAXDUR", 22.5);
+ 
+-    if duration_secs <= 22.5 {
+-        let raw_ctx = (duration_secs * 50.0) as i32 + 128;
+-        let bounded_ctx = raw_ctx.max(MIN_AUDIO_CTX);
++    if duration_secs <= max_dur {
++        let raw_ctx = (duration_secs * 50.0) as i32 + pad;
++        let bounded_ctx = raw_ctx.max(min_audio_ctx).min(1500);
+         // Round up to next multiple of 8 for GPU backend alignment
+         let aligned_ctx = (bounded_ctx + 7) / 8 * 8;
+         Some(aligned_ctx)

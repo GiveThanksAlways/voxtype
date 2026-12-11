@@ -1,0 +1,63 @@
+diff --git i/ggml/src/ggml-vulkan/ggml-vulkan.cpp w/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index deed505..0046cb1 100644
+--- i/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ w/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -2708,7 +2708,16 @@ static void ggml_vk_wait_events(vk_context& ctx, std::vector<vk::Event>&& events
+ static constexpr uint32_t flash_attention_num_small_rows = 32;
+ static constexpr uint32_t scalar_flash_attention_num_small_rows = 1;
+ 
++// whisper-latency experiment knobs for the scalar FA path (0 = use default).
++static uint32_t fa_env(const char * name) {
++    const char * v = getenv(name);
++    return v ? (uint32_t) atoi(v) : 0;
++}
++
+ static uint32_t get_fa_scalar_num_large_rows(uint32_t hsk, uint32_t hsv, bool small_cache) {
++    if (fa_env("VK_FA_BR")) {
++        return fa_env("VK_FA_BR");
++    }
+     if (hsv >= 192) {
+         return 2;
+     } else if ((hsv | hsk) & 8 || small_cache) {
+@@ -2745,7 +2754,7 @@ static std::array<uint32_t, 2> fa_rows_cols(FaCodePath path, uint32_t hsk, uint3
+                 // larger, and Bc needs to be >= cols_per_thread. 64 is large enough, 32 is not.
+                 return {get_fa_scalar_num_large_rows(hsk, hsv, small_cache), 64};
+             } else {
+-                return {get_fa_scalar_num_large_rows(hsk, hsv, small_cache), 32};
++                return {get_fa_scalar_num_large_rows(hsk, hsv, small_cache), fa_env("VK_FA_BC") ? fa_env("VK_FA_BC") : 32};
+             }
+         }
+     }
+@@ -3162,6 +3171,10 @@ static void ggml_vk_load_shaders(vk_device& device) {
+         // D_split can't be larger than the LSB of D divided by 4 due to vectorization in the shader.
+         const uint32_t D_lsb = D ^ (D & (D-1));
+         uint32_t D_split = std::min(std::min(device->subgroup_size, 8u), D_lsb / 4);
++        if (path == FA_SCALAR && !small_rows) {
++            if (fa_env("VK_FA_DSPLIT")) D_split = fa_env("VK_FA_DSPLIT");
++            if (fa_env("VK_FA_WG")) wg_size = fa_env("VK_FA_WG");
++        }
+ 
+         return {wg_size, rows_cols[0], rows_cols[1], hsk, hsv, clamp, D_split};
+     };
+@@ -5125,7 +5138,8 @@ static vk_device ggml_vk_get_device(size_t idx) {
+             switch (device->vendor_id) {
+ #ifndef GGML_VULKAN_RUN_TESTS
+             case VK_VENDOR_ID_AMD:
+-                device->mul_mat_l[i]    = device->coopmat_support && device->driver_id != vk::DriverId::eAmdProprietary;
++                device->mul_mat_l[i]    = (device->coopmat_support && device->driver_id != vk::DriverId::eAmdProprietary)
++                                          || getenv("VK_MM_LARGE") != nullptr;  // whisper-latency experiment
+                 device->mul_mat_m[i]    = true;
+                 device->mul_mat_s[i]    = true;
+                 device->mul_mat_id_l[i] = false;
+@@ -8311,9 +8325,9 @@ static void ggml_vk_mul_mat_id(ggml_backend_vk_context * ctx, vk_context& subctx
+ static bool ggml_vk_flash_attn_scalar_shmem_support(const vk_device& device, const uint32_t hsk, uint32_t hsv, bool small_cache) {
+     // Needs to be kept up to date on shader changes
+     GGML_UNUSED(hsv);
+-    const uint32_t wg_size = scalar_flash_attention_workgroup_size;
++    const uint32_t wg_size = fa_env("VK_FA_WG") ? fa_env("VK_FA_WG") : scalar_flash_attention_workgroup_size;
+     const uint32_t Br = get_fa_scalar_num_large_rows(hsk, hsv, small_cache);
+-    const uint32_t Bc = scalar_flash_attention_Bc;
++    const uint32_t Bc = std::max(scalar_flash_attention_Bc, fa_env("VK_FA_BC"));
+ 
+     const uint32_t tmpsh = wg_size * sizeof(float);
+     const uint32_t tmpshv4 = wg_size * 4 * sizeof(float);

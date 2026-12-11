@@ -1,0 +1,213 @@
+#version 450
+
+// Flash attention for large-N, head size 64, F16 K/V, no mask (Whisper's encoder and
+// cross-attention shapes), tuned for GPUs without matrix cores (RDNA2).
+//
+// Each workgroup computes a 64-row x 64-dim output tile for one head. Per 64-key block:
+//   S = Q K^T and O += P V are done as register-tiled GEMMs: every thread owns a
+//   4x4 micro-tile (rows tr+16a, cols tc+16b), so a row's 64 columns live in 16
+//   consecutive lanes and the online-softmax row reductions are 4 subgroup shuffles.
+// The inner products use packed f16vec2 FMAs (2 FLOP x 2 per lane per instruction on
+// RDNA) over FOLD pairs, then fold into FP32 accumulators to bound f16 rounding error.
+
+#extension GL_EXT_control_flow_attributes : enable
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
+#extension GL_KHR_shader_subgroup_shuffle : enable
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout (push_constant) uniform parameter {
+    uint32_t N;
+    uint32_t KV;
+
+    uint32_t ne1;
+    uint32_t ne2;
+    uint32_t ne3;
+
+    uint32_t neq2;
+    uint32_t neq3;
+    uint32_t nek2;
+    uint32_t nek3;
+    uint32_t nev2;
+    uint32_t nev3;
+    uint32_t nem1;
+    uint32_t nem2;
+    uint32_t nem3;
+
+    uint32_t nb01;
+    uint32_t nb02;
+    uint32_t nb03;
+    uint32_t nb11;
+    uint32_t nb12;
+    uint32_t nb13;
+    uint32_t nb21;
+    uint32_t nb22;
+    uint32_t nb23;
+
+    float scale;
+    float max_bias;
+    float logit_softcap;
+
+    uint32_t mask_n_head_log2;
+    float m0;
+    float m1;
+
+    uint32_t gqa_ratio;
+    uint32_t split_kv;
+    uint32_t k_num;
+} p;
+
+layout (binding = 0) readonly buffer QV4 {vec4 data_qv4[];};
+layout (binding = 1) readonly buffer KV4 {f16vec4 data_kv4[];};
+layout (binding = 2) readonly buffer VV4 {f16vec4 data_vv4[];};
+layout (binding = 5) writeonly buffer O {float data_o[];};
+
+const uint D = 64;        // head size
+const uint B = 64;        // rows per workgroup == keys per block
+const uint D2 = D / 2;    // f16vec2 pairs along D
+const uint PAD = D2 + 1;  // row stride in f16vec2, +1 dword to avoid LDS bank conflicts
+const uint FOLD = 8;      // f16vec2 FMAs (16 products) accumulated in f16 before folding
+
+shared f16vec2 Qs[B * PAD];   // [row][d pair], pre-scaled
+shared f16vec2 Ks[B * PAD];   // [key][d pair]
+shared f16vec2 Vt[D * PAD];   // [d][key pair]  (V transposed)
+shared f16vec2 Ps[B * PAD];   // [row][key pair]
+
+void main() {
+    const uint tid = gl_LocalInvocationIndex;
+    const uint tr = tid / 16;   // row group: rows tr + 16*a
+    const uint tc = tid % 16;   // col group: cols tc + 16*b
+
+    const uint row0 = gl_WorkGroupID.x * B;
+    const uint iq2 = gl_WorkGroupID.y;
+    const uint iq3 = gl_WorkGroupID.z;
+    const uint ik2 = iq2 / (p.neq2 / p.nek2), ik3 = iq3 / (p.neq3 / p.nek3);
+    const uint iv2 = iq2 / (p.neq2 / p.nev2), iv3 = iq3 / (p.neq3 / p.nev3);
+
+    // Offsets in vec4 (Q, f32) and f16vec4 (K/V) units; nb?1 are in elements.
+    const uint q_base = (iq2 * p.nb02 + iq3 * p.nb03) / 16;
+    const uint k_base = (ik2 * p.nb12 + ik3 * p.nb13) / 8;
+    const uint v_base = (iv2 * p.nb22 + iv3 * p.nb23) / 8;
+    const uint q_stride4 = p.nb01 / 4, k_stride4 = p.nb11 / 4, v_stride4 = p.nb21 / 4;
+
+    // Load the Q tile (64 x 64 f32 -> f16, scaled): 1024 vec4, 4 per thread.
+    [[unroll]] for (uint it = 0; it < 4; ++it) {
+        const uint idx = it * 256 + tid;
+        const uint r = idx / (D / 4), c4 = idx % (D / 4);
+        vec4 q = vec4(0.0);
+        if (row0 + r < p.N) {
+            q = data_qv4[q_base + (row0 + r) * q_stride4 + c4] * p.scale;
+        }
+        Qs[r * PAD + c4 * 2 + 0] = f16vec2(q.xy);
+        Qs[r * PAD + c4 * 2 + 1] = f16vec2(q.zw);
+    }
+
+    float o[4][4];
+    float m[4], l[4];
+    [[unroll]] for (uint a = 0; a < 4; ++a) {
+        m[a] = -1.0 / 0.0;
+        l[a] = 0.0;
+        [[unroll]] for (uint b = 0; b < 4; ++b) o[a][b] = 0.0;
+    }
+
+    const uint n_blocks = (p.KV + B - 1) / B;
+    for (uint jb = 0; jb < n_blocks; ++jb) {
+        barrier();
+        // Load K block [key][d] and V block transposed [d][key]: 1024 f16vec4 each, 4 per thread.
+        [[unroll]] for (uint it = 0; it < 4; ++it) {
+            const uint idx = it * 256 + tid;
+            const uint r = idx / (D / 4), c4 = idx % (D / 4);
+            const uint key = jb * B + r;
+            f16vec4 kk = f16vec4(0.0), vv = f16vec4(0.0);
+            if (key < p.KV) {
+                kk = data_kv4[k_base + key * k_stride4 + c4];
+                vv = data_vv4[v_base + key * v_stride4 + c4];
+            }
+            Ks[r * PAD + c4 * 2 + 0] = kk.xy;
+            Ks[r * PAD + c4 * 2 + 1] = kk.zw;
+            // Vt[d][key pair]: write one half of a pair; keys r and r^1 share a slot.
+            [[unroll]] for (uint e = 0; e < 4; ++e) {
+                const uint d = c4 * 4 + e;
+                // Two threads (keys 2k, 2k+1) write the two halves; use a 16-bit view.
+                Vt[d * PAD + r / 2][r & 1] = vv[e];
+            }
+        }
+        barrier();
+
+        // S = Q K^T for this block.
+        float s[4][4];
+        [[unroll]] for (uint a = 0; a < 4; ++a)
+            [[unroll]] for (uint b = 0; b < 4; ++b) s[a][b] = 0.0;
+        [[unroll]] for (uint d0 = 0; d0 < D2; d0 += FOLD) {
+            f16vec2 acc[4][4];
+            [[unroll]] for (uint a = 0; a < 4; ++a)
+                [[unroll]] for (uint b = 0; b < 4; ++b) acc[a][b] = f16vec2(0.0);
+            [[unroll]] for (uint dd = 0; dd < FOLD; ++dd) {
+                f16vec2 qv[4], kv[4];
+                [[unroll]] for (uint a = 0; a < 4; ++a) qv[a] = Qs[(tr + 16 * a) * PAD + d0 + dd];
+                [[unroll]] for (uint b = 0; b < 4; ++b) kv[b] = Ks[(tc + 16 * b) * PAD + d0 + dd];
+                [[unroll]] for (uint a = 0; a < 4; ++a)
+                    [[unroll]] for (uint b = 0; b < 4; ++b) acc[a][b] = fma(qv[a], kv[b], acc[a][b]);
+            }
+            [[unroll]] for (uint a = 0; a < 4; ++a)
+                [[unroll]] for (uint b = 0; b < 4; ++b) s[a][b] += float(acc[a][b].x) + float(acc[a][b].y);
+        }
+
+        // Online softmax. Mask keys past KV (only in a partial last block).
+        [[unroll]] for (uint a = 0; a < 4; ++a) {
+            float mx = -1.0 / 0.0;
+            [[unroll]] for (uint b = 0; b < 4; ++b) {
+                if (jb * B + tc + 16 * b >= p.KV) s[a][b] = -1.0 / 0.0;
+                mx = max(mx, s[a][b]);
+            }
+            [[unroll]] for (uint sh = 1; sh < 16; sh <<= 1) mx = max(mx, subgroupShuffleXor(mx, sh));
+            const float m_new = max(m[a], mx);
+            const float corr = exp(m[a] - m_new);
+            float rs = 0.0;
+            [[unroll]] for (uint b = 0; b < 4; ++b) {
+                s[a][b] = exp(s[a][b] - m_new);
+                rs += s[a][b];
+            }
+            [[unroll]] for (uint sh = 1; sh < 16; sh <<= 1) rs += subgroupShuffleXor(rs, sh);
+            l[a] = l[a] * corr + rs;
+            m[a] = m_new;
+            [[unroll]] for (uint b = 0; b < 4; ++b) o[a][b] *= corr;
+        }
+
+        // P -> shared memory as [row][key pair]. Keys tc+16b: pair index (tc+16b)/2, half (tc&1).
+        [[unroll]] for (uint a = 0; a < 4; ++a)
+            [[unroll]] for (uint b = 0; b < 4; ++b)
+                Ps[(tr + 16 * a) * PAD + (tc + 16 * b) / 2][tc & 1] = float16_t(s[a][b]);
+        barrier();
+
+        // O += P V   (o[a][b]: row tr+16a, dim tc+16b; inner over key pairs)
+        [[unroll]] for (uint j0 = 0; j0 < B / 2; j0 += FOLD) {
+            f16vec2 acc[4][4];
+            [[unroll]] for (uint a = 0; a < 4; ++a)
+                [[unroll]] for (uint b = 0; b < 4; ++b) acc[a][b] = f16vec2(0.0);
+            [[unroll]] for (uint jj = 0; jj < FOLD; ++jj) {
+                f16vec2 pv[4], vv[4];
+                [[unroll]] for (uint a = 0; a < 4; ++a) pv[a] = Ps[(tr + 16 * a) * PAD + j0 + jj];
+                [[unroll]] for (uint b = 0; b < 4; ++b) vv[b] = Vt[(tc + 16 * b) * PAD + j0 + jj];
+                [[unroll]] for (uint a = 0; a < 4; ++a)
+                    [[unroll]] for (uint b = 0; b < 4; ++b) acc[a][b] = fma(pv[a], vv[b], acc[a][b]);
+            }
+            [[unroll]] for (uint a = 0; a < 4; ++a)
+                [[unroll]] for (uint b = 0; b < 4; ++b) o[a][b] += float(acc[a][b].x) + float(acc[a][b].y);
+        }
+    }
+
+    // Normalize and store: dst[row][head][d] = o_offset + iq2*D + row*ne1*D + d
+    const uint o_base = iq3 * p.ne2 * p.ne1 * D;
+    [[unroll]] for (uint a = 0; a < 4; ++a) {
+        const uint row = row0 + tr + 16 * a;
+        if (row < p.N) {
+            const float inv = l[a] == 0.0 ? 0.0 : 1.0 / l[a];
+            [[unroll]] for (uint b = 0; b < 4; ++b) {
+                data_o[o_base + iq2 * D + row * p.ne1 * D + tc + 16 * b] = o[a][b] * inv;
+            }
+        }
+    }
+}

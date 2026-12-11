@@ -1,0 +1,78 @@
+diff --git i/src/transcribe/whisper.rs w/src/transcribe/whisper.rs
+index 79f2ec7..8cac7d2 100644
+--- i/src/transcribe/whisper.rs
++++ w/src/transcribe/whisper.rs
+@@ -12,7 +12,9 @@ use crate::config::{Config, LanguageConfig, WhisperConfig};
+ use crate::error::TranscribeError;
+ use std::path::PathBuf;
+ use std::sync::Mutex;
+-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
++use whisper_rs::{
++    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
++};
+ 
+ /// Whisper-based transcriber
+ pub struct WhisperTranscriber {
+@@ -34,6 +36,9 @@ pub struct WhisperTranscriber {
+     /// (since whisper-rs does not currently expose the chosen language
+     /// from the full() pipeline). Read via [`Transcriber::last_detected_language`].
+     last_language: Mutex<Option<String>>,
++    /// Reused inference state. Creating one allocates ~400 MB of GPU buffers
++    /// (KV caches + compute graphs); whisper_full resets it per call.
++    cached_state: Mutex<Option<WhisperState>>,
+ }
+ 
+ impl WhisperTranscriber {
+@@ -74,6 +79,7 @@ impl WhisperTranscriber {
+             context_window_optimization: config.context_window_optimization,
+             initial_prompt: config.initial_prompt.clone(),
+             last_language: Mutex::new(None),
++            cached_state: Mutex::new(None),
+         })
+     }
+ 
+@@ -149,10 +155,15 @@ impl WhisperTranscriber {
+         duration_secs: f32,
+         retry: bool,
+     ) -> Result<String, TranscribeError> {
+-        let mut state = self
+-            .ctx
+-            .create_state()
+-            .map_err(|e| TranscribeError::InferenceFailed(e.to_string()))?;
++        let mut guard = self.cached_state.lock().unwrap_or_else(|e| e.into_inner());
++        if guard.is_none() {
++            *guard = Some(
++                self.ctx
++                    .create_state()
++                    .map_err(|e| TranscribeError::InferenceFailed(e.to_string()))?,
++            );
++        }
++        let state = guard.as_mut().unwrap();
+         let params = self.build_params(selected_language, duration_secs, retry);
+ 
+         state
+@@ -249,12 +260,6 @@ impl Transcriber for WhisperTranscriber {
+ 
+         let start = std::time::Instant::now();
+ 
+-        // Create state for this transcription
+-        let mut state = self
+-            .ctx
+-            .create_state()
+-            .map_err(|e| TranscribeError::InferenceFailed(e.to_string()))?;
+-
+         // Determine language based on configuration mode
+         let selected_language: Option<String> = if self.language.is_auto() {
+             // Unconstrained auto-detection: let Whisper detect from all languages
+@@ -264,6 +269,11 @@ impl Transcriber for WhisperTranscriber {
+             // Constrained auto-detection: detect from allowed set only
+             let allowed = self.language.as_vec();
+             tracing::debug!("Using constrained language detection from: {:?}", allowed);
++            // Only constrained auto-detect needs a state before run_full.
++            let mut state = self
++                .ctx
++                .create_state()
++                .map_err(|e| TranscribeError::InferenceFailed(e.to_string()))?;
+             Some(self.select_language_from_allowed(&mut state, samples, &allowed)?)
+         } else {
+             // Single language: use it directly
