@@ -72,7 +72,7 @@ on_demand_loading = false
 gpu_isolation = false
 eager_processing = true
 eager_chunk_secs = 28.0
-eager_overlap_secs = 2.0
+eager_overlap_secs = 0.0  # v1.3 branch: 0 measured best with the 6 s pause search (2.0 was right for the v1.1.0 patch)
 
 # Number of CPU threads for inference (omit for auto-detection)
 threads = 8

@@ -21,18 +21,47 @@ and puts back the parts of my patch I think work better:
 |---|---|
 | Quiet-stretch detection (120 ms of 20 ms frames), stable boundaries | upstream |
 | Cut search window: **last 6 s** before the nominal length (22-28 s for 28 s chunks), capped at half a chunk | mine (upstream: 1.5 s) |
-| `eager_overlap_secs` works again: each chunk starts that far before the previous cut | mine (upstream: ignored) |
-| Overlapping seams joined by **fuzzy stitch** (ignores case/punctuation, cable/cables, drops cut-off junk) | mine |
+| `eager_overlap_secs` works again (**default 0**, opt-in): each chunk starts that far before the previous cut | mine (upstream: ignored) |
+| Overlapping seams joined by **fuzzy stitch** (ignores case/punctuation, cable/cables, drops cut-off junk); only used when overlap > 0 | mine |
 | Seams without overlap or without a match: punctuation smoothing | upstream |
 | VAD skips silent chunks, other engines, everything else | upstream |
 
-`eager_overlap_secs = 0` gives upstream's disjoint behaviour, with the wider search window.
-My live setting is `eager_chunk_secs = 28`, `eager_overlap_secs = 2`.
+Recommended: `eager_chunk_secs = 28`, `eager_overlap_secs = 0` (the default on this branch).
 
 Code: `src/eager.rs` (logic + tests); `src/daemon.rs` and the eager contract test only pass the
 config through; config comments and docs updated to match.
 
-Not yet benchmarked head-to-head against stock v1.3.2 (the `research/` harness can do it).
+## Benchmark: did the merge make the right calls? (2026-12-10)
+
+20 long clips: LibriSpeech m28/l60/l90/l165 (29-167 s), each with 0/5/10/15/20 s of leading silence
+so the chunk cuts land on different words. 28 s chunks, q8_0 + flash attention + prompt, RX 6900 XT.
+"Chunk errors" = words that differ from the same model transcribing the whole clip unchunked, so
+only errors caused by chunking are counted. Full per-seam diffs: `research/results/seam13_summary.md`.
+
+| variant | WER % | chunk-WER % | words wrong vs unchunked | key-up tail (median) |
+|---|---|---|---|---|
+| no chunking | 4.74 | 0 | 0 | — |
+| stock v1.3.2 (1.5 s search, disjoint) | 5.86 | 2.10 | 120 | 223 ms |
+| **merged, 6 s search, overlap 0** | **5.12** | **1.06** | **67** | 234 ms |
+| merged, 6 s search, overlap 1 s + fuzzy stitch | 6.39 | 2.38 | 139 | 251 ms |
+| merged, 6 s search, overlap 2 s + fuzzy stitch | 5.59 | 1.69 | 104 | 236 ms |
+
+- **The 6 s pause search is a clear win:** chunking errors about halved vs stock (120 → 67 words).
+  Stock's 1.5 s window cut mid-word ("roast" → "rose priced and", "decorative" → "dexter's the
+  record of"); the 6 s window found real pauses.
+- **Overlap + fuzzy stitch didn't pay off on top of good cuts.** Its main failure was deleting a
+  phrase the speaker really repeated near a seam ("where is my brother now? … where is my brother
+  now", "the metal forest? where is that, the metal forest?"), exactly the risk upstream noted. Once
+  cuts land in pauses, there's little cut-off junk left for the stitch to clean up. So overlap is
+  off by default and the stitch stays as an opt-in.
+- Key-up latency is the same within noise (~225-250 ms).
+- Caveats: one run per variant, read-aloud audiobook speech (natural pauses, lots of repeated
+  dialogue). Fast, pause-free dictation may favour overlap more; re-test with real recordings.
+- Idea not tried yet: dedupe the overlap by Whisper timestamps instead of text, which can't confuse
+  a real repeat with a duplicate.
+
+Benchmark kit: `research/bench13/` (vt-bench for v1.3, `--features merged` builds against this
+branch) and `research/profiler/seam13.py`.
 
 ## What else is here
 

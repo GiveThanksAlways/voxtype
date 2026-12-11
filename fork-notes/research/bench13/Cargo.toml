@@ -1,0 +1,19 @@
+[package]
+name = "vt-bench13"
+version = "0.1.0"
+edition = "2021"
+
+# Standalone: not part of voxtype's workspace. VOXTYPE_PATH is substituted per build.
+[workspace]
+
+[dependencies]
+voxtype = { path = "VOXTYPE_PATH", default-features = false, features = ["gpu-vulkan"] }
+toml = "0.8"
+hound = "3"
+serde_json = "1"
+
+[features]
+merged = []  # build against eager-pause-cut-fuzzy-stitch-v1.3 (chunk_range/tail_start/combine take the config)
+
+[profile.release]
+debug = 1
