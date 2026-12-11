@@ -109,7 +109,8 @@ pub struct WhisperConfig {
 
     /// How far each eager chunk reaches back before the previous cut, in
     /// seconds. Words both chunks transcribed are kept once (fuzzy word
-    /// match). 0 makes chunks disjoint with no deduplication.
+    /// match). Default 0: disjoint chunks, no deduplication, which measured
+    /// best with the 6s pause search (the stitch can drop real repeats).
     #[serde(default = "default_eager_overlap_secs")]
     pub eager_overlap_secs: f32,
 
@@ -335,7 +336,7 @@ fn default_eager_chunk_secs() -> f32 {
 }
 
 fn default_eager_overlap_secs() -> f32 {
-    0.5
+    0.0
 }
 
 fn default_streaming_interval_secs() -> f32 {

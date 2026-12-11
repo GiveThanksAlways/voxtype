@@ -195,9 +195,10 @@ translate = false
 # a chunk), so cuts fall between words. 28 suits Whisper's 30s window.
 # eager_chunk_secs = 5.0
 #
-# Overlap in seconds: each chunk starts this far before the previous cut, and
-# the words both chunks heard are kept once (fuzzy match). 0 = disjoint chunks.
-# eager_overlap_secs = 0.5
+# Overlap in seconds (default 0 = disjoint chunks). Above 0, each chunk starts
+# this far before the previous cut and the words both chunks heard are kept
+# once (fuzzy match); that can drop a phrase you really repeated at a cut.
+# eager_overlap_secs = 0.0
 
 # --- Remote backend settings (used when backend = "remote") ---
 #
