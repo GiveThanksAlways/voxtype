@@ -1,39 +1,57 @@
-# Fork notes: Spencer's Voxtype build (`eager-pause-cut-fuzzy-stitch`)
+# Fork notes: Spencer's Voxtype build (`eager-pause-cut-fuzzy-stitch-v1.3`)
 
-This branch is **voxtype v1.1.0 plus one patch**, exactly the build that runs on my desktop. It also
+This branch is **voxtype v1.3.2 with my eager-chunking approach merged into upstream's**. It also
 holds the config, setup and research behind it. It is meant for people (and AI agents) who want
 to reproduce the setup or learn from the experiments. It is not an upstream PR.
+
+The original patch, exactly as it ran on v1.1.0, is archived on branch
+`eager-pause-cut-fuzzy-stitch`.
 
 **Machine:** Omarchy (Arch + Hyprland), Ryzen 7 5800X3D, Radeon RX 6900 XT (RDNA2, 16 GB), Mesa
 RADV Vulkan, whisper `large-v3-turbo` q8_0.
 
-## What's on this branch
+## The merge: what comes from where
 
-| Commit / path | What it is | Status |
-|---|---|---|
-| `src/eager.rs`, `src/daemon.rs` (first commit) | Pause-aware eager chunk cuts + fuzzy seam stitch. See [CHUNK-SEAM-FIX.md](CHUNK-SEAM-FIX.md) | **Running live** |
-| [SPEEDUP-GUIDE.md](SPEEDUP-GUIDE.md) | Config-only speed-ups: q8_0, flash attention, punctuated prompt, eager 28 s/2 s, paste mode | **Live** |
-| [setup/config.toml](setup/config.toml) | My `~/.config/voxtype/config.toml` (replace `/home/YOU`); `config.stock.toml` is the original for diffing | Live |
-| [setup/seam.conf](setup/seam.conf) | systemd drop-in that runs the patched binary instead of `/usr/bin/voxtype` | Live |
-| [setup/hyprland-bindings.lua](setup/hyprland-bindings.lua) | Right Ctrl toggles dictation (`voxtype record toggle`) | Live |
-| [tools/vt_stats.py](tools/vt_stats.py) | Live latency report from the voxtype journal (no transcripts printed) | Tool |
-| [FINDINGS.md](FINDINGS.md) | Full lab notebook: every experiment, numbers, verdicts | Reference |
-| `research/` | Benchmark harness, profilers, experimental patches, GPU kernels | **Experiments, NOT deployed** |
+Upstream fixed the seam bug independently in v1.1.1 (`40aca5a1`, `43169a24`, `ab3b3ea0`):
+disjoint chunks, each cut at the quietest 120 ms in the **last 1.5 s** before the nominal length,
+plus punctuation smoothing at cuts and VAD gating of silent chunks. This branch keeps all of that
+and puts back the parts of my patch I think work better:
 
-## Upstream status (checked 2026-12-10)
+| Piece | Source |
+|---|---|
+| Quiet-stretch detection (120 ms of 20 ms frames), stable boundaries | upstream |
+| Cut search window: **last 6 s** before the nominal length (22-28 s for 28 s chunks), capped at half a chunk | mine (upstream: 1.5 s) |
+| `eager_overlap_secs` works again: each chunk starts that far before the previous cut | mine (upstream: ignored) |
+| Overlapping seams joined by **fuzzy stitch** (ignores case/punctuation, cable/cables, drops cut-off junk) | mine |
+| Seams without overlap or without a match: punctuation smoothing | upstream |
+| VAD skips silent chunks, other engines, everything else | upstream |
 
-Upstream fixed the same seam bug independently in **v1.1.1** (commits `40aca5a1`, `43169a24`,
-`ab3b3ea0`). Its chunks don't overlap; each is cut at the quietest 20 ms frame in the last 1.5 s,
-so there's nothing to deduplicate. My patch instead keeps a 2 s overlap, cuts at the quietest
-100 ms between 22 and 28 s, and fuzzy-stitches the overlap. If you're on v1.1.1 or newer, try stock
-first. This patch is a record of what ran on v1.1.0. A head-to-head benchmark against upstream
-hasn't been done yet.
+`eager_overlap_secs = 0` gives upstream's disjoint behaviour, with the wider search window.
+My live setting is `eager_chunk_secs = 28`, `eager_overlap_secs = 2`.
+
+Code: `src/eager.rs` (logic + tests); `src/daemon.rs` and the eager contract test only pass the
+config through; config comments and docs updated to match.
+
+Not yet benchmarked head-to-head against stock v1.3.2 (the `research/` harness can do it).
+
+## What else is here
+
+| Path | What it is |
+|---|---|
+| [CHUNK-SEAM-FIX.md](CHUNK-SEAM-FIX.md) | The original seam problem, root causes and my fix (written for v1.1.0) |
+| [SPEEDUP-GUIDE.md](SPEEDUP-GUIDE.md) | Config-only speed-ups: q8_0, flash attention, punctuated prompt, eager 28 s/2 s, paste mode |
+| [setup/config.toml](setup/config.toml) | My `~/.config/voxtype/config.toml` (replace `/home/YOU`); `config.stock.toml` is the original |
+| [setup/seam.conf](setup/seam.conf) | systemd drop-in that runs the custom binary instead of `/usr/bin/voxtype` |
+| [setup/hyprland-bindings.lua](setup/hyprland-bindings.lua) | Right Ctrl toggles dictation (`voxtype record toggle`) |
+| [tools/vt_stats.py](tools/vt_stats.py) | Live latency report from the voxtype journal (no transcripts printed) |
+| [FINDINGS.md](FINDINGS.md) | Full lab notebook (v1.1.0 era): every experiment, numbers, verdicts |
+| `research/` | Benchmark harness, profilers, experimental patches, GPU kernels (**not deployed**) |
 
 ## Reproduce
 
 ```sh
-git clone -b eager-pause-cut-fuzzy-stitch git@github.com:GiveThanksAlways/voxtype.git && cd voxtype
-cargo build --release --features gpu-vulkan --bin voxtype
+git clone -b eager-pause-cut-fuzzy-stitch-v1.3 git@github.com:GiveThanksAlways/voxtype.git && cd voxtype
+cargo build --release --features gpu-vulkan --bin voxtype   # needs Vulkan headers (VULKAN_SDK)
 mkdir -p ~/.local/lib/voxtype-seam
 cp target/release/voxtype ~/.local/lib/voxtype-seam/
 ln -sf /usr/lib/voxtype/voxtype-osd ~/.local/lib/voxtype-seam/voxtype-osd   # keeps the on-screen pop-up
@@ -42,13 +60,13 @@ cp fork-notes/setup/seam.conf ~/.config/systemd/user/voxtype.service.d/
 systemctl --user daemon-reload && systemctl --user restart voxtype
 ```
 
-This assumes the `voxtype-bin` package (1.1.0) supplies the base unit and the OSD. Model:
+This assumes the `voxtype-bin` package supplies the base unit and the OSD; keep it on the same version (1.3.2) so the OSD matches. Model:
 `ggml-large-v3-turbo-q8_0.bin` from `huggingface.co/ggerganov/whisper.cpp`, path set in
 `config.toml`.
 
 **Revert:** `rm ~/.config/systemd/user/voxtype.service.d/seam.conf && systemctl --user daemon-reload && systemctl --user restart voxtype`
 
-## Results summary
+## Results summary (v1.1.0 patch; the v1.3 merge is not benchmarked yet)
 
 | | key-up → text, <8 s | 8–30 s | 30–60 s | long-clip WER |
 |---|---|---|---|---|
