@@ -1,0 +1,91 @@
+diff --git i/src/transcribe/whisper.rs w/src/transcribe/whisper.rs
+index 94bbbee..00aed37 100644
+--- i/src/transcribe/whisper.rs
++++ w/src/transcribe/whisper.rs
+@@ -88,6 +88,7 @@ impl WhisperTranscriber {
+         selected_language: Option<&'a str>,
+         duration_secs: f32,
+         retry: bool,
++        shrink: bool,
+     ) -> FullParams<'a, 'b> {
+         let mut params = if retry {
+             FullParams::new(SamplingStrategy::BeamSearch {
+@@ -134,7 +135,7 @@ impl WhisperTranscriber {
+         // Context-window reduction speeds up the normal path. Keep retries at
+         // the model's default context so a too-small window cannot repeat the
+         // same degenerate output.
+-        if self.context_window_optimization && !retry {
++        if self.context_window_optimization && !retry && shrink {
+             if let Some(audio_ctx) = calculate_audio_ctx(duration_secs) {
+                 params.set_audio_ctx(audio_ctx);
+                 // Bound runaway decoding past the end of speech: ~10 tokens/s is
+@@ -158,6 +159,7 @@ impl WhisperTranscriber {
+         selected_language: Option<&str>,
+         duration_secs: f32,
+         retry: bool,
++        shrink: bool,
+     ) -> Result<String, TranscribeError> {
+         let mut guard = self.cached_state.lock().unwrap_or_else(|e| e.into_inner());
+         if guard.is_none() {
+@@ -168,7 +170,7 @@ impl WhisperTranscriber {
+             );
+         }
+         let state = guard.as_mut().unwrap();
+-        let params = self.build_params(selected_language, duration_secs, retry);
++        let params = self.build_params(selected_language, duration_secs, retry, shrink);
+ 
+         state
+             .full(params, samples)
+@@ -296,7 +298,20 @@ impl Transcriber for WhisperTranscriber {
+         }
+ 
+         let mut result =
+-            self.run_full(samples, selected_language.as_deref(), duration_secs, false)?;
++            self.run_full(samples, selected_language.as_deref(), duration_secs, false, true)?;
++
++        // A shrunk audio_ctx occasionally sends the decoder into a repetition
++        // loop. Verify the fast path and fall back to the full 30 s window.
++        if self.context_window_optimization
++            && calculate_audio_ctx(duration_secs).is_some()
++            && looks_like_loop(&result, duration_secs)
++        {
++            tracing::info!(
++                "Shrunk-context transcript looks like a decode loop; re-running with full context"
++            );
++            result =
++                self.run_full(samples, selected_language.as_deref(), duration_secs, false, false)?;
++        }
+ 
+         if duration_secs >= 1.0 && is_degenerate_transcript(&result) {
+             tracing::warn!(
+@@ -305,7 +320,7 @@ impl Transcriber for WhisperTranscriber {
+                 duration_secs
+             );
+             let retry_result =
+-                self.run_full(samples, selected_language.as_deref(), duration_secs, true)?;
++                self.run_full(samples, selected_language.as_deref(), duration_secs, true, false)?;
+             if is_degenerate_transcript(&retry_result) {
+                 tracing::warn!(
+                     "Whisper retry also returned degenerate transcript {:?}; treating as empty",
+@@ -336,6 +351,21 @@ impl Transcriber for WhisperTranscriber {
+     }
+ }
+ 
++/// Heuristic for a decode loop: an immediately repeated phrase of 3+ words,
++/// or more words than a person can say in the clip (> 6 words/s).
++fn looks_like_loop(text: &str, duration_secs: f32) -> bool {
++    let words: Vec<String> = text
++        .split_whitespace()
++        .map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase())
++        .filter(|w| !w.is_empty())
++        .collect();
++    let n = words.len();
++    if n as f32 / duration_secs.max(2.0) > 6.0 {
++        return true;
++    }
++    (3..=n / 2).any(|k| (0..=n - 2 * k).any(|i| words[i..i + k] == words[i + k..i + 2 * k]))
++}
++
+ fn is_degenerate_transcript(text: &str) -> bool {
+     let trimmed = text.trim();
+     if trimmed.is_empty() {

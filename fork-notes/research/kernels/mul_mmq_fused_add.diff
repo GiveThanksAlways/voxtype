@@ -1,0 +1,45 @@
+diff --git i/ggml/src/ggml-vulkan/vulkan-shaders/mul_mmq.comp w/ggml/src/ggml-vulkan/vulkan-shaders/mul_mmq.comp
+index 335d7f6..4ec8a66 100644
+--- i/ggml/src/ggml-vulkan/vulkan-shaders/mul_mmq.comp
++++ w/ggml/src/ggml-vulkan/vulkan-shaders/mul_mmq.comp
+@@ -32,6 +32,12 @@ layout (binding = 0) readonly buffer A_PACKED32 {A_TYPE_PACKED32 data_a_packed32
+ #endif
+ layout (binding = 1) readonly buffer B {block_q8_1_x4_packed128 data_b[];};
+ layout (binding = 2) writeonly buffer D {D_TYPE data_d[];};
++#ifdef FUSE_ADD
++// whisper-latency: fused epilogue adds. Mode per operand (2 bits each in fuse_flags):
++// 0 = none, 1 = row bias (indexed by output row), 2 = full tensor (same layout as D).
++layout (binding = 3) readonly buffer ADD0 {float data_add0[];};
++layout (binding = 4) readonly buffer ADD1 {float data_add1[];};
++#endif
+ 
+ #ifdef MUL_MAT_ID
+ layout (binding = 3) readonly buffer IDS {int data_ids[];};
+@@ -62,6 +68,10 @@ layout (push_constant) uniform parameter
+     uint ne12;
+     uint broadcast2;
+     uint broadcast3;
++#ifdef FUSE_ADD
++    uint padded_n;
++    uint fuse_flags;
++#endif
+ #endif
+ } p;
+ 
+@@ -299,7 +309,16 @@ void main() {
+                     }
+ #else
+                     if (dr_warp + cr < p.M && dc_warp + cc < p.N) {
++#ifdef FUSE_ADD
++                        const uint d_idx = offsets + (dc_warp + cc) * p.stride_d + dr_warp + cr;
++                        float v = float(sums[sums_idx].x);
++                        const uint mode0 = p.fuse_flags & 3u, mode1 = (p.fuse_flags >> 2) & 3u;
++                        if (mode0 == 1u) v += data_add0[dr_warp + cr]; else if (mode0 == 2u) v += data_add0[d_idx];
++                        if (mode1 == 1u) v += data_add1[dr_warp + cr]; else if (mode1 == 2u) v += data_add1[d_idx];
++                        data_d[d_idx] = D_TYPE(v);
++#else
+                         data_d[offsets + (dc_warp + cc) * p.stride_d + dr_warp + cr] = D_TYPE(sums[sums_idx].x);
++#endif
+                     }
+ #endif // MUL_MAT_ID
+                 }

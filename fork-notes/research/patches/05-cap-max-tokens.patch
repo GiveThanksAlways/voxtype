@@ -1,0 +1,15 @@
+diff --git i/src/transcribe/whisper.rs w/src/transcribe/whisper.rs
+index b8bbfd1..213ce3d 100644
+--- i/src/transcribe/whisper.rs
++++ w/src/transcribe/whisper.rs
+@@ -137,6 +137,10 @@ impl WhisperTranscriber {
+         if self.context_window_optimization && !retry {
+             if let Some(audio_ctx) = calculate_audio_ctx(duration_secs) {
+                 params.set_audio_ctx(audio_ctx);
++                // Bound runaway decoding past the end of speech: ~10 tokens/s is
++                // well above fast conversational speech (~5-6 tokens/s incl. punctuation).
++                let tps = std::env::var("VT_MAX_TPS").ok().and_then(|v| v.parse().ok()).unwrap_or(10.0f32);
++                params.set_max_tokens((duration_secs * tps) as i32 + 32);
+                 tracing::info!(
+                     "Audio context optimization: using audio_ctx={} for {:.2}s clip",
+                     audio_ctx,

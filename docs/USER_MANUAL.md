@@ -2113,7 +2113,7 @@ With eager processing enabled:
 
 1. Audio accumulates as you record
 2. Every `eager_chunk_secs` (default: 5 seconds), a chunk is extracted and sent for transcription
-3. Each chunk ends at the quietest point in the last 1.5 seconds before that length, so the cut lands in a pause between words. Chunks never overlap
+3. Each chunk ends at the quietest point in the last 6 seconds before that length (at most half a chunk), so the cut lands in a pause between words. With `eager_overlap_secs`, the next chunk starts that far before the cut, and the words both chunks heard are kept once
 4. A chunk with no speech is skipped, and a recording with no speech produces no output, when voice activity detection is enabled
 5. When you stop recording, the remaining audio is transcribed and all chunk results are joined in order
 6. The final text is output

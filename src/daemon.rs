@@ -5454,7 +5454,7 @@ impl Daemon {
         let boundaries = eager::chunk_boundaries(accumulated_audio, &eager_config);
 
         let mut spawned = 0;
-        while let Some((start, end)) = eager::chunk_range(&boundaries, *chunks_sent) {
+        while let Some((start, end)) = eager::chunk_range(&boundaries, *chunks_sent, &eager_config) {
             let chunk_audio = accumulated_audio[start..end].to_vec();
             self.spawn_chunk_transcription(*chunks_sent, chunk_audio, transcriber.clone());
             *chunks_sent += 1;
@@ -5601,7 +5601,7 @@ impl Daemon {
             .max()
             .map(|i| i + 1)
             .unwrap_or(0);
-        let tail_start = eager::tail_start(&boundaries, chunks_sent);
+        let tail_start = eager::tail_start(&boundaries, chunks_sent, &eager_config);
 
         let tail_task = (accumulated_audio.len().saturating_sub(tail_start) >= 4800).then(|| {
             let tail_audio = accumulated_audio[tail_start..].to_vec();
@@ -5671,7 +5671,7 @@ impl Daemon {
         self.history_eager_transcriber_metadata(transcriber.as_ref());
         self.history_note(|pending| pending.transcribed());
         let chunk_count = chunk_results.len();
-        let combined = eager::combine_chunk_results(chunk_results);
+        let combined = eager::combine_chunk_results(chunk_results, &eager_config);
         // The words themselves only at debug: see the "Transcribed" line.
         tracing::info!(
             "Combined eager transcription: {} chars from {} chunk(s)",

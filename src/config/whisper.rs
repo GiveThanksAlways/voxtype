@@ -107,8 +107,9 @@ pub struct WhisperConfig {
     #[serde(default = "default_eager_chunk_secs")]
     pub eager_chunk_secs: f32,
 
-    /// No longer used: eager chunks are cut at the quietest point near the
-    /// chunk length and never overlap. Kept so existing configs still parse.
+    /// How far each eager chunk reaches back before the previous cut, in
+    /// seconds. Words both chunks transcribed are kept once (fuzzy word
+    /// match). 0 makes chunks disjoint with no deduplication.
     #[serde(default = "default_eager_overlap_secs")]
     pub eager_overlap_secs: f32,
 

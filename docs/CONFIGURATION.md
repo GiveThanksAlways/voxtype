@@ -1166,7 +1166,7 @@ Voice activity detection applies to eager recordings the same way it applies to 
 **Default:** `5.0`
 **Required:** No
 
-Nominal duration of each audio chunk in seconds when eager processing is enabled. Each chunk ends at the quietest point in the last 1.5 seconds before this length (at most half a chunk), so cuts fall in the pauses between words. Chunks never overlap.
+Nominal duration of each audio chunk in seconds when eager processing is enabled. Each chunk ends at the quietest 120 ms in the last 6 seconds before this length (at most half a chunk), so cuts fall in the pauses between words. With Whisper, `28` fits its 30-second window and costs the same per chunk as `5`.
 
 **Example:**
 ```toml
@@ -1190,7 +1190,7 @@ voxtype --eager-processing --eager-chunk-secs 3.0 daemon
 **Default:** `0.5`
 **Required:** No
 
-No longer used. Earlier versions overlapped adjacent chunks by this much and removed duplicated words where they met, which could drop a word you really said twice and still left duplicates when punctuation differed. Chunks are now cut at a quiet point and never overlap. The setting is still accepted, so existing configs keep working, but it has no effect.
+How far each chunk reaches back before the previous cut. The words both chunks transcribed are found with a fuzzy match (case, punctuation and short suffixes such as cable/cables are ignored, and cut-off words on either side are dropped) and kept once. Where no shared words are found, the chunks are joined as if disjoint. `0` makes chunks disjoint with no deduplication, so a word you really said twice across a cut is always kept. `2.0` with `eager_chunk_secs = 28` is the tested long-dictation setup. Edit it in `config.toml`; `voxtype config set` does not reach it.
 
 **Trade-offs:**
 - More overlap: Better word boundary handling, slightly more processing

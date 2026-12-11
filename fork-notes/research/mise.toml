@@ -1,0 +1,4 @@
+[tools]
+cmake = "latest"
+rust = "stable"
+uv = "latest"

@@ -1,0 +1,44 @@
+diff --git i/src/transcribe/whisper.rs w/src/transcribe/whisper.rs
+index 6498101..b8bbfd1 100644
+--- i/src/transcribe/whisper.rs
++++ w/src/transcribe/whisper.rs
+@@ -179,7 +179,13 @@ impl WhisperTranscriber {
+             );
+         }
+ 
+-        Ok(text.trim().to_string())
++        let text = text.trim().to_string();
++        // A shrunk audio_ctx makes the decoder run past the end of speech and
++        // re-emit its last phrase; drop that echo.
++        if self.context_window_optimization && !retry && calculate_audio_ctx(duration_secs).is_some() {
++            return Ok(strip_trailing_repeat(&text));
++        }
++        Ok(text)
+     }
+ 
+     /// Select the best language from allowed languages using Whisper's language detection.
+@@ -332,6 +338,24 @@ impl Transcriber for WhisperTranscriber {
+     }
+ }
+ 
++/// Remove an immediately repeated trailing phrase of 3+ words
++/// ("... he doesn't work at all. He doesn't work at all." -> one copy).
++fn strip_trailing_repeat(text: &str) -> String {
++    let words: Vec<&str> = text.split_whitespace().collect();
++    let norm: Vec<String> = words
++        .iter()
++        .map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase())
++        .collect();
++    let n = words.len();
++    for k in (3..=n / 2).rev() {
++        if norm[n - k..] == norm[n - 2 * k..n - k] {
++            tracing::debug!("Stripped repeated trailing phrase ({} words)", k);
++            return strip_trailing_repeat(&words[..n - k].join(" "));
++        }
++    }
++    text.to_string()
++}
++
+ fn is_degenerate_transcript(text: &str) -> bool {
+     let trimmed = text.trim();
+     if trimmed.is_empty() {

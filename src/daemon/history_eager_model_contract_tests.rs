@@ -56,18 +56,18 @@ async fn history_real_whisper_inflight_eager_chunks_preserve_selected_fidelity()
     let mut expected = Vec::new();
     let mut lengths = Vec::new();
     for i in 0..sent {
-        let (start,end) = eager::chunk_range(&boundaries,i).unwrap();
+        let (start,end) = eager::chunk_range(&boundaries,i,&cfg).unwrap();
         let (_,raw) = calls.iter().find(|(audio,_)| audio.as_slice()==&samples[start..end]).expect("Every chunk must use the real engine on its exact original samples");
         expected.push(ChunkResult { text: raw.clone(), chunk_index:i });
         lengths.push(end-start);
     }
-    let tail_start = eager::tail_start(&boundaries,sent);
+    let tail_start = eager::tail_start(&boundaries,sent,&cfg);
     if samples.len()-tail_start>=4800 {
         let (_,raw)=calls.iter().find(|(audio,_)| audio.as_slice()==&samples[tail_start..]).expect("Tail must use the same selected real engine");
         expected.push(ChunkResult { text:raw.clone(),chunk_index:sent });lengths.push(samples.len()-tail_start);
     }
     assert_eq!(calls.len(),expected.len());
-    let raw=eager::combine_chunk_results(expected);
+    let raw=eager::combine_chunk_results(expected,&cfg);
     let processed=daemon.text_processor.process(&raw);
     let measured=observed.runtime_metadata();
     let evidence=serde_json::json!({"kind":"ACTUAL_REAL_WHISPER_EAGER_INFLIGHT_CHUNKS_NOT_REFERENCE_ACCURACY","spawned":spawned,"chunk_and_tail_samples":lengths,"actual_chunk_texts":calls.iter().map(|(_,text)|text).collect::<Vec<_>>(),"canonical_combined_raw":raw,"processed":processed,"measured":measured,"entry":entry,"scope":"Existing process_eager_chunks + real selected engine behind test-only task barrier + stop_active_recording waits real chunks/tail + common completion/file/Recorder. No live capture/full daemon loop or reference-accuracy claim."});

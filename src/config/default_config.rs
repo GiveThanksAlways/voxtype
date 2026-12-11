@@ -191,9 +191,13 @@ translate = false
 # eager_processing = false
 #
 # Nominal duration of each audio chunk in seconds (default: 5.0). Each chunk
-# ends at the quietest point in the last 1.5s before this length, so cuts fall
-# between words and chunks never overlap.
+# ends at the quietest point in the last 6s before this length (at most half
+# a chunk), so cuts fall between words. 28 suits Whisper's 30s window.
 # eager_chunk_secs = 5.0
+#
+# Overlap in seconds: each chunk starts this far before the previous cut, and
+# the words both chunks heard are kept once (fuzzy match). 0 = disjoint chunks.
+# eager_overlap_secs = 0.5
 
 # --- Remote backend settings (used when backend = "remote") ---
 #
